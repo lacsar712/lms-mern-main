@@ -120,6 +120,14 @@ export const PAGINATION_DEFAULTS = Object.freeze({
 export const HTTP_TIMEOUT_MS = 20_000;
 
 /**
+ * Maximum length of a lesson note body (`bodyText`), mirrored from the
+ * server's `NOTE_BODY_MAX` in `server/models/LessonNote.model.js`. The
+ * client enforces this for instant feedback (counter + submit guard) but
+ * the server validator remains the authority.
+ */
+export const NOTE_BODY_MAX = 2000;
+
+/**
  * Frontend public route map. Centralised so navigation links and the
  * 401 redirect interceptor never disagree on a path.
  */
@@ -132,11 +140,16 @@ export const ROUTES = Object.freeze({
   verifyEmail: (token) => `/verify-email/${token}`,
   verifyEmailPending: '/verify-email/pending',
   dashboard: '/dashboard',
+  myNotes: '/dashboard/notes',
   catalog: '/courses',
   courseDetail: (slug) => `/courses/${slug}`,
   courseLearn: (slug) => `/courses/${slug}/learn`,
   lesson: (courseSlug, lessonId) =>
     `/courses/${courseSlug}/learn/${lessonId}`,
+  // Deep-link that opens the lesson player AND focuses the notes panel —
+  // used by the "my notes" list to jump straight back to a note's lesson.
+  lessonNotes: (courseSlug, lessonId) =>
+    `/courses/${courseSlug}/learn/${lessonId}?notes=1`,
   quiz: (courseSlug, quizId) => `/courses/${courseSlug}/quiz/${quizId}`,
   teach: '/teach',
   profile: (id) => `/u/${id}`,
