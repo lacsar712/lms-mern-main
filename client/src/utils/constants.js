@@ -132,6 +132,7 @@ export const ROUTES = Object.freeze({
   verifyEmail: (token) => `/verify-email/${token}`,
   verifyEmailPending: '/verify-email/pending',
   dashboard: '/dashboard',
+  myNotes: '/dashboard/notes',
   catalog: '/courses',
   courseDetail: (slug) => `/courses/${slug}`,
   courseLearn: (slug) => `/courses/${slug}/learn`,

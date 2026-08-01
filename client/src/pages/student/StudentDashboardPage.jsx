@@ -70,14 +70,17 @@ import {
   getMyEnrollments,
   unenroll as unenrollCourse,
 } from '../../services/enrollment.service.js';
+import { listMyNotes } from '../../services/lessonNote.service.js';
 import { requestCertificate } from '../../services/progress.service.js';
 import { ROUTES } from '../../utils/constants.js';
 import { generateCertificatePdf } from '../../utils/certificate.js';
 import { cn } from '../../utils/cn.js';
+import { formatRelativeTime } from '../../utils/formatDate.js';
 
 const ENROLLMENT_FETCH_LIMIT = 50;
 const RECOMMENDED_FETCH_LIMIT = 8;
 const RECOMMENDED_DISPLAY_LIMIT = 4;
+const RECENT_NOTES_DISPLAY_LIMIT = 3;
 const SEARCH_DEBOUNCE_MS = 250;
 
 const dateFormatter = new Intl.DateTimeFormat('zh-CN', {
@@ -272,6 +275,46 @@ function CompletedCourseCard({ enrollment, onDownload, downloading }) {
         </div>
       </div>
     </article>
+  );
+}
+
+/* -------------------------------------------------------------------------- */
+/*  Recent notes                                                              */
+/* -------------------------------------------------------------------------- */
+
+function RecentNoteCard({ note }) {
+  const course = note.courseId ?? {};
+  const lesson = note.lessonId ?? {};
+  const slug = course.slug;
+  const lessonId = lesson._id ?? note.lessonId;
+  const href =
+    slug && lessonId ? ROUTES.lesson(slug, lessonId) : ROUTES.dashboard;
+
+  return (
+    <Link
+      to={href}
+      className="group flex h-full flex-col gap-2 rounded-2xl border border-border bg-bg p-4 shadow-xs
+        transition-all duration-200 ease-out hover:-translate-y-0.5 hover:border-border-strong hover:shadow-md"
+    >
+      <div className="flex items-center gap-2 text-xs text-text-muted">
+        <Icon name="BookOpen" size={13} className="shrink-0" />
+        <span className="truncate font-medium text-text-subtle group-hover:text-primary">
+          {course.title ?? '未命名课程'}
+        </span>
+        {note.isPinned && (
+          <Icon name="Pin" size={13} className="ml-auto shrink-0 text-primary" />
+        )}
+      </div>
+      <p className="line-clamp-1 text-sm font-semibold text-text">
+        {lesson.title ?? '未命名课时'}
+      </p>
+      <p className="line-clamp-3 flex-1 text-sm leading-relaxed text-text-muted">
+        {note.bodyText}
+      </p>
+      <p className="text-xs text-text-subtle">
+        {formatRelativeTime(note.lastEditedAt)}
+      </p>
+    </Link>
   );
 }
 
@@ -606,6 +649,9 @@ export default function StudentDashboardPage() {
   const [recommended, setRecommended] = useState([]);
   const [recommendedStatus, setRecommendedStatus] = useState('loading');
 
+  const [recentNotes, setRecentNotes] = useState([]);
+  const [recentNotesStatus, setRecentNotesStatus] = useState('loading');
+
   const [tableSearch, setTableSearch] = useState('');
   const debouncedSearch = useDebounce(tableSearch, SEARCH_DEBOUNCE_MS);
   const [tableSort, setTableSort] = useState({
@@ -656,10 +702,29 @@ export default function StudentDashboardPage() {
     }
   }, []);
 
+  const fetchRecentNotes = useCallback(async () => {
+    setRecentNotesStatus('loading');
+    try {
+      const payload = await listMyNotes({
+        page: 1,
+        limit: RECENT_NOTES_DISPLAY_LIMIT,
+      });
+      const items = payload?.data?.items ?? payload?.items ?? [];
+      setRecentNotes(items);
+      setRecentNotesStatus('ready');
+    } catch {
+      // Notes are supplementary — hide the block on failure rather than
+      // breaking the dashboard.
+      setRecentNotes([]);
+      setRecentNotesStatus('error');
+    }
+  }, []);
+
   useEffect(() => {
     fetchEnrollments();
     fetchRecommended();
-  }, [fetchEnrollments, fetchRecommended]);
+    fetchRecentNotes();
+  }, [fetchEnrollments, fetchRecommended, fetchRecentNotes]);
 
   /* ----------------------------- derived sets ----------------------------- */
 
@@ -952,6 +1017,42 @@ export default function StudentDashboardPage() {
               ))}
             </div>
           )}
+        </section>
+      )}
+
+      {/* Recent notes ------------------------------------------------------- */}
+      {recentNotesStatus === 'ready' && recentNotes.length > 0 && (
+        <section aria-labelledby="recent-notes-heading" className="space-y-4">
+          <div className="flex items-end justify-between gap-4">
+            <div>
+              <h2
+                id="recent-notes-heading"
+                className="text-xl font-semibold text-text"
+              >
+                最近笔记
+              </h2>
+              <p className="text-sm text-text-muted">
+                回顾你在各课时记下的要点，点击可跳转到对应课时。
+              </p>
+            </div>
+            <Link
+              to={ROUTES.myNotes}
+              className="hidden text-sm font-medium text-primary hover:underline sm:inline-flex"
+            >
+              查看全部 →
+            </Link>
+          </div>
+          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+            {recentNotes.map((note) => (
+              <RecentNoteCard key={note._id} note={note} />
+            ))}
+          </div>
+          <Link
+            to={ROUTES.myNotes}
+            className="text-sm font-medium text-primary hover:underline sm:hidden"
+          >
+            查看全部笔记 →
+          </Link>
         </section>
       )}
 

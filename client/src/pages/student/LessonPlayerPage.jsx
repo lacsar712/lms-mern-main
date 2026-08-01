@@ -28,8 +28,8 @@
  *   - `c` → toggle complete on the current lesson.
  *   - `?` → opens the shortcut KBD modal.
  *   Editable elements (inputs / textareas / contenteditable) are
- *   excluded so typing in the future review/notes box never hijacks the
- *   shortcut keys.
+ *   excluded so typing in the notes box (LessonNotesPanel) never hijacks
+ *   the shortcut keys.
  *
  * Auto-advance:
  *   When `preferences.playback.autoplayNext === true` and the active
@@ -57,14 +57,18 @@ import { createPortal } from 'react-dom';
 import {
   Link,
   Navigate,
+  useLocation,
   useNavigate,
   useParams,
+  useSearchParams,
 } from 'react-router-dom';
 
 import { PlayerCurriculumDrawer } from '../../components/lesson/PlayerCurriculumDrawer.jsx';
+import { LessonNotesPanel } from '../../components/lesson/LessonNotesPanel.jsx';
 import {
   Button,
   ConfettiBurst,
+  ConfirmModal,
   EmptyState,
   Icon,
   IconButton,
@@ -118,6 +122,8 @@ const isEditableTarget = (target) => {
 export default function LessonPlayerPage() {
   const { slug, lessonId } = useParams();
   const navigate = useNavigate();
+  const location = useLocation();
+  const [searchParams] = useSearchParams();
   const { preferences } = usePreferences();
 
   const [data, setData] = useState({
@@ -132,10 +138,14 @@ export default function LessonPlayerPage() {
   const [autoAdvanceCountdown, setAutoAdvanceCountdown] = useState(null);
   const [confettiKey, setConfettiKey] = useState(null);
   const [markPending, setMarkPending] = useState(false);
+  const [pendingLesson, setPendingLesson] = useState(null);
+  const [notesGuardOpen, setNotesGuardOpen] = useState(false);
 
   const playerRef = useRef(null);
   const autoAdvanceTimerRef = useRef(null);
   const previousPercentRef = useRef(0);
+  const panelRef = useRef(null);
+  const focusedLessonRef = useRef(null);
 
   // -------------------------------------------------------------------------
   // Data fetching: course + curriculum + progress in parallel.
@@ -249,6 +259,32 @@ export default function LessonPlayerPage() {
   }, [currentLesson?._id]);
 
   // -------------------------------------------------------------------------
+  // Deep-link to the notes panel: ?notes=1 or #notes scrolls the panel into
+  // view and focuses the textarea once the lesson canvas is ready. Used by
+  // the "My notes" dashboard jump links. We only auto-focus once per lesson
+  // so re-renders never yank focus away from the user.
+  // -------------------------------------------------------------------------
+
+  const notesFocusRequested =
+    searchParams.get('notes') === '1' || location.hash === '#notes';
+
+  useEffect(() => {
+    if (data.status !== 'ready' || !currentLesson?._id) return;
+    if (!notesFocusRequested) {
+      focusedLessonRef.current = null;
+      return;
+    }
+    const key = String(currentLesson._id);
+    if (focusedLessonRef.current === key) return;
+    focusedLessonRef.current = key;
+
+    const timer = window.setTimeout(() => {
+      panelRef.current?.focusNotes?.();
+    }, 200);
+    return () => window.clearTimeout(timer);
+  }, [data.status, currentLesson?._id, notesFocusRequested]);
+
+  // -------------------------------------------------------------------------
   // Confetti when crossing the 100% threshold for the first time.
   // -------------------------------------------------------------------------
 
@@ -272,7 +308,7 @@ export default function LessonPlayerPage() {
     setAutoAdvanceCountdown(null);
   }, []);
 
-  const goToLesson = useCallback(
+  const commitGoToLesson = useCallback(
     (lesson) => {
       if (!lesson || !data.course?.slug) return;
       cancelAutoAdvance();
@@ -280,6 +316,36 @@ export default function LessonPlayerPage() {
     },
     [cancelAutoAdvance, data.course, navigate],
   );
+
+  // All in-app lesson switches (prev/next cards, curriculum drawer,
+  // keyboard arrows, auto-advance) funnel through this guard. If the
+  // notes panel has unsaved edits we prompt with a ConfirmModal instead
+  // of silently discarding them. The actual navigation lives in
+  // `commitGoToLesson` so the confirm action can reuse it.
+  const goToLesson = useCallback(
+    (lesson) => {
+      if (!lesson) return;
+      if (panelRef.current?.isDirty?.()) {
+        setPendingLesson(lesson);
+        setNotesGuardOpen(true);
+        return;
+      }
+      commitGoToLesson(lesson);
+    },
+    [commitGoToLesson],
+  );
+
+  const confirmNavigateAway = useCallback(() => {
+    const target = pendingLesson;
+    setNotesGuardOpen(false);
+    setPendingLesson(null);
+    if (target) commitGoToLesson(target);
+  }, [pendingLesson, commitGoToLesson]);
+
+  const cancelNavigateAway = useCallback(() => {
+    setNotesGuardOpen(false);
+    setPendingLesson(null);
+  }, []);
 
   // Always cancel on unmount or lesson change to avoid stale countdowns.
   useEffect(() => () => cancelAutoAdvance(), [cancelAutoAdvance]);
@@ -503,6 +569,8 @@ export default function LessonPlayerPage() {
               courseSlug={data.course.slug}
               onShowShortcuts={() => setShortcutsOpen(true)}
             />
+
+            <LessonNotesPanel ref={panelRef} lessonId={currentLesson._id} />
           </div>
         </div>
       </div>
@@ -514,6 +582,17 @@ export default function LessonPlayerPage() {
       <ShortcutsModal
         open={shortcutsOpen}
         onClose={() => setShortcutsOpen(false)}
+      />
+
+      <ConfirmModal
+        open={notesGuardOpen}
+        onClose={cancelNavigateAway}
+        onConfirm={confirmNavigateAway}
+        title="有未保存的笔记"
+        description="你正在编辑的笔记尚未保存，切换课时将丢失这些更改。确定要离开吗？"
+        confirmLabel="离开并放弃"
+        cancelLabel="继续编辑"
+        danger
       />
     </div>
   );
