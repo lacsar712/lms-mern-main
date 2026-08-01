@@ -62,6 +62,7 @@ import {
 } from 'react-router-dom';
 
 import { PlayerCurriculumDrawer } from '../../components/lesson/PlayerCurriculumDrawer.jsx';
+import { LessonNotesPanel } from '../../components/lesson/LessonNotesPanel.jsx';
 import {
   Button,
   ConfettiBurst,
@@ -136,6 +137,8 @@ export default function LessonPlayerPage() {
   const playerRef = useRef(null);
   const autoAdvanceTimerRef = useRef(null);
   const previousPercentRef = useRef(0);
+  // Bridge to the notes panel's unsaved-changes guard (see LessonNotesPanel).
+  const notesGuardRef = useRef(null);
 
   // -------------------------------------------------------------------------
   // Data fetching: course + curriculum + progress in parallel.
@@ -281,6 +284,20 @@ export default function LessonPlayerPage() {
     [cancelAutoAdvance, data.course, navigate],
   );
 
+  // Every USER-INITIATED lesson switch goes through the notes panel's
+  // unsaved-changes guard first; with a clean draft this is a pass-through.
+  // The guard UI (ConfirmModal) and the dirty state live inside
+  // LessonNotesPanel — this page only holds the ref.
+  const requestLessonChange = useCallback(
+    (lesson) => {
+      if (!lesson || String(lesson._id) === String(lessonId)) return;
+      const guard = notesGuardRef.current;
+      if (guard) guard.requestLeave(() => goToLesson(lesson));
+      else goToLesson(lesson);
+    },
+    [goToLesson, lessonId],
+  );
+
   // Always cancel on unmount or lesson change to avoid stale countdowns.
   useEffect(() => () => cancelAutoAdvance(), [cancelAutoAdvance]);
   useEffect(() => cancelAutoAdvance, [lessonId, cancelAutoAdvance]);
@@ -297,13 +314,13 @@ export default function LessonPlayerPage() {
           clearInterval(autoAdvanceTimerRef.current);
           autoAdvanceTimerRef.current = null;
           // Defer navigation out of the setState callback.
-          setTimeout(() => goToLesson(nextLesson), 0);
+          setTimeout(() => requestLessonChange(nextLesson), 0);
           return null;
         }
         return value - 1;
       });
     }, 1000);
-  }, [goToLesson, nextLesson]);
+  }, [requestLessonChange, nextLesson]);
 
   // -------------------------------------------------------------------------
   // Mark complete / incomplete.
@@ -353,12 +370,12 @@ export default function LessonPlayerPage() {
       // up/down focus model don't have to switch hands.
       if ((event.key === 'ArrowRight' || event.key === 'ArrowDown') && nextLesson) {
         event.preventDefault();
-        goToLesson(nextLesson);
+        requestLessonChange(nextLesson);
         return;
       }
       if ((event.key === 'ArrowLeft' || event.key === 'ArrowUp') && prevLesson) {
         event.preventDefault();
-        goToLesson(prevLesson);
+        requestLessonChange(prevLesson);
         return;
       }
       if (event.key.toLowerCase() === 'c' && currentLesson) {
@@ -382,7 +399,7 @@ export default function LessonPlayerPage() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [
     currentLesson,
-    goToLesson,
+    requestLessonChange,
     handleToggleComplete,
     nextLesson,
     prevLesson,
@@ -466,7 +483,7 @@ export default function LessonPlayerPage() {
           completedLessonIds={[...completedSet]}
           collapsed={drawerCollapsed}
           onToggleCollapsed={setDrawerCollapsed}
-          onSelectLesson={goToLesson}
+          onSelectLesson={requestLessonChange}
         />
 
         <div className="flex-1 min-w-0 overflow-y-auto">
@@ -496,12 +513,24 @@ export default function LessonPlayerPage() {
               isCompleted={isCurrentCompleted}
               isPending={markPending}
               onToggleComplete={handleToggleComplete}
-              onPrev={prevLesson ? () => goToLesson(prevLesson) : null}
-              onNext={nextLesson ? () => goToLesson(nextLesson) : null}
+              onPrev={prevLesson ? () => requestLessonChange(prevLesson) : null}
+              onNext={nextLesson ? () => requestLessonChange(nextLesson) : null}
               prevLesson={prevLesson}
               nextLesson={nextLesson}
               courseSlug={data.course.slug}
               onShowShortcuts={() => setShortcutsOpen(true)}
+            />
+
+            {/* Private per-lesson notes. `key` forces a clean remount per
+                lesson so the hook's draft state never leaks across
+                lessons; typing inside the textarea is already excluded
+                from the page shortcuts via `isEditableTarget`. The
+                `guardRef` lets `requestLessonChange` ask the panel to
+                confirm before discarding unsaved edits. */}
+            <LessonNotesPanel
+              key={currentLesson._id}
+              lessonId={currentLesson._id}
+              guardRef={notesGuardRef}
             />
           </div>
         </div>
