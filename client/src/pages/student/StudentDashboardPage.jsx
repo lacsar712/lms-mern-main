@@ -47,6 +47,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 
 import { CourseCard, CourseCardSkeleton } from '../../components/course/index.js';
+import { RecentNotesSection } from '../../components/lesson/RecentNotesSection.jsx';
 import { Seo } from '../../components/seo/index.js';
 import {
   Avatar,
@@ -954,6 +955,10 @@ export default function StudentDashboardPage() {
           )}
         </section>
       )}
+
+      {/* Recent notes — self-fetching strip; hides itself entirely when
+          the learner has no notes, keeping the dashboard compact. */}
+      <RecentNotesSection />
 
       {/* Recommended -------------------------------------------------------- */}
       {!hasError && recommendedFiltered.length > 0 && (

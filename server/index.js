@@ -47,6 +47,7 @@ import { connectDB } from './config/db.js';
 import { env } from './config/env.js';
 import { redis } from './config/redis.js';
 import { swaggerSpec, swaggerUiOptions } from './config/swagger.js';
+import { LessonNote } from './models/LessonNote.model.js';
 import { errorHandler } from './middleware/error.middleware.js';
 import { notFound } from './middleware/notFound.middleware.js';
 import { apiLimiter } from './middleware/rateLimit.middleware.js';
@@ -62,6 +63,7 @@ import courseRoutes from './routes/course.routes.js';
 import enrollmentRoutes from './routes/enrollment.routes.js';
 import instructorRoutes from './routes/instructor.routes.js';
 import lessonRoutes from './routes/lesson.routes.js';
+import lessonNoteRoutes from './routes/lessonNote.routes.js';
 import progressRoutes from './routes/progress.routes.js';
 import quizStudentRoutes from './routes/quiz.student.routes.js';
 import quizRoutes from './routes/quiz.routes.js';
@@ -237,6 +239,7 @@ app.use('/api/lessons', lessonRoutes);
 app.use('/api/quizzes', quizStudentRoutes);
 app.use('/api/quizzes', quizRoutes);
 app.use('/api/enrollments', enrollmentRoutes);
+app.use('/api/lesson-notes', lessonNoteRoutes);
 app.use('/api/instructors', instructorRoutes);
 app.use('/api/users', userRoutes);
 app.use('/api/upload', uploadRoutes);
@@ -261,6 +264,13 @@ const FORCE_EXIT_TIMEOUT_MS = 10_000;
 
 const start = async () => {
   await connectDB();
+  // `autoIndex` is disabled in production (see config/db.js), so the
+  // lesson-notes unique index { userId, lessonId } — the hard backstop of
+  // the one-note-per-lesson upsert rule — is ensured explicitly here.
+  // `createIndexes` only builds MISSING indexes (never drops extras),
+  // which makes this an idempotent no-op once the index exists.
+  await LessonNote.createIndexes();
+  logger.info('[db] LessonNote indexes ensured.');
   const server = app.listen(env.PORT, () => {
     logger.info(
       { port: env.PORT, env: env.NODE_ENV },
