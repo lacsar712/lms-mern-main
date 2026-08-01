@@ -56,11 +56,13 @@ import {
   redirectToHttps,
   securityHeaders,
 } from './middleware/security.middleware.js';
+import { LessonNote } from './models/LessonNote.model.js';
 import adminRoutes from './routes/admin.routes.js';
 import authRoutes from './routes/auth.routes.js';
 import courseRoutes from './routes/course.routes.js';
 import enrollmentRoutes from './routes/enrollment.routes.js';
 import instructorRoutes from './routes/instructor.routes.js';
+import lessonNoteRoutes from './routes/lessonNote.routes.js';
 import lessonRoutes from './routes/lesson.routes.js';
 import progressRoutes from './routes/progress.routes.js';
 import quizStudentRoutes from './routes/quiz.student.routes.js';
@@ -237,6 +239,7 @@ app.use('/api/lessons', lessonRoutes);
 app.use('/api/quizzes', quizStudentRoutes);
 app.use('/api/quizzes', quizRoutes);
 app.use('/api/enrollments', enrollmentRoutes);
+app.use('/api/lesson-notes', lessonNoteRoutes);
 app.use('/api/instructors', instructorRoutes);
 app.use('/api/users', userRoutes);
 app.use('/api/upload', uploadRoutes);
@@ -261,6 +264,18 @@ const FORCE_EXIT_TIMEOUT_MS = 10_000;
 
 const start = async () => {
   await connectDB();
+
+  // The LessonNote feature relies on its `{ userId, lessonId }` unique index
+  // for race-safe upserts. `autoIndex` is disabled in production (see
+  // config/db.js), so build this index explicitly on boot. It is a no-op
+  // when the index already exists; failures are logged but non-fatal so a
+  // transient index build can't take the API down.
+  try {
+    await LessonNote.createIndexes();
+  } catch (err) {
+    logger.error({ err }, 'Failed to ensure LessonNote indexes.');
+  }
+
   const server = app.listen(env.PORT, () => {
     logger.info(
       { port: env.PORT, env: env.NODE_ENV },

@@ -85,6 +85,9 @@ const VerifyEmailPendingPage = lazy(() =>
 const StudentDashboardPage = lazy(() =>
   import('./pages/student/StudentDashboardPage.jsx'),
 );
+const MyNotesPage = lazy(() =>
+  import('./pages/student/MyNotesPage.jsx'),
+);
 const LessonPlayerPage = lazy(() =>
   import('./pages/student/LessonPlayerPage.jsx'),
 );
@@ -172,6 +175,7 @@ export default function App() {
 
         <Route element={<ProtectedRoute />}>
           <Route path="dashboard" element={<StudentDashboardPage />} />
+          <Route path="dashboard/notes" element={<MyNotesPage />} />
         </Route>
 
         <Route element={<InstructorRoute />}>

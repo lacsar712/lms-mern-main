@@ -59,12 +59,15 @@ import {
   Navigate,
   useNavigate,
   useParams,
+  useSearchParams,
 } from 'react-router-dom';
 
 import { PlayerCurriculumDrawer } from '../../components/lesson/PlayerCurriculumDrawer.jsx';
+import { LessonNotesPanel } from '../../components/lesson/LessonNotesPanel.jsx';
 import {
   Button,
   ConfettiBurst,
+  ConfirmModal,
   EmptyState,
   Icon,
   IconButton,
@@ -118,6 +121,7 @@ const isEditableTarget = (target) => {
 export default function LessonPlayerPage() {
   const { slug, lessonId } = useParams();
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
   const { preferences } = usePreferences();
 
   const [data, setData] = useState({
@@ -132,6 +136,18 @@ export default function LessonPlayerPage() {
   const [autoAdvanceCountdown, setAutoAdvanceCountdown] = useState(null);
   const [confettiKey, setConfettiKey] = useState(null);
   const [markPending, setMarkPending] = useState(false);
+
+  // Notes panel: dirty flag + a deferred navigation target used by the
+  // "unsaved changes" guard. The panel owns the note logic; the player only
+  // tracks the dirty signal so it can intercept lesson switches.
+  const notesPanelRef = useRef(null);
+  const notesDirtyRef = useRef(false);
+  const [pendingNavLesson, setPendingNavLesson] = useState(null);
+
+  // Deep-link: `?notes=1` (or `#notes`) asks the panel to focus on entry.
+  const focusNotes =
+    searchParams.get('notes') === '1' ||
+    (typeof window !== 'undefined' && window.location.hash === '#notes');
 
   const playerRef = useRef(null);
   const autoAdvanceTimerRef = useRef(null);
@@ -272,7 +288,7 @@ export default function LessonPlayerPage() {
     setAutoAdvanceCountdown(null);
   }, []);
 
-  const goToLesson = useCallback(
+  const performLessonChange = useCallback(
     (lesson) => {
       if (!lesson || !data.course?.slug) return;
       cancelAutoAdvance();
@@ -280,6 +296,33 @@ export default function LessonPlayerPage() {
     },
     [cancelAutoAdvance, data.course, navigate],
   );
+
+  // Guarded lesson switch: if the notes panel has unsaved edits, defer the
+  // navigation and open a ConfirmModal instead of silently discarding them.
+  // Every navigation affordance (arrow keys, prev/next cards, curriculum
+  // drawer, auto-advance) routes through here so the guard is centralised.
+  const goToLesson = useCallback(
+    (lesson) => {
+      if (!lesson) return;
+      if (notesDirtyRef.current) {
+        setPendingNavLesson(lesson);
+        return;
+      }
+      performLessonChange(lesson);
+    },
+    [performLessonChange],
+  );
+
+  const confirmPendingNav = useCallback(() => {
+    const lesson = pendingNavLesson;
+    setPendingNavLesson(null);
+    notesDirtyRef.current = false;
+    performLessonChange(lesson);
+  }, [pendingNavLesson, performLessonChange]);
+
+  const handleNotesDirtyChange = useCallback((dirty) => {
+    notesDirtyRef.current = dirty;
+  }, []);
 
   // Always cancel on unmount or lesson change to avoid stale countdowns.
   useEffect(() => () => cancelAutoAdvance(), [cancelAutoAdvance]);
@@ -503,6 +546,21 @@ export default function LessonPlayerPage() {
               courseSlug={data.course.slug}
               onShowShortcuts={() => setShortcutsOpen(true)}
             />
+
+            {/* Private per-lesson notes. Keyed on the lesson id so switching
+                lessons remounts the panel and re-hydrates its draft. The
+                textarea is an editable target, so the keyboard-shortcut
+                handler's `isEditableTarget` guard already keeps Space /
+                arrow keys from being hijacked while the user types.
+                `autoFocus` honours the `?notes=1` / `#notes` deep-link;
+                `onDirtyChange` feeds the unsaved-changes navigation guard. */}
+            <LessonNotesPanel
+              key={currentLesson._id}
+              ref={notesPanelRef}
+              lessonId={currentLesson._id}
+              autoFocus={focusNotes}
+              onDirtyChange={handleNotesDirtyChange}
+            />
           </div>
         </div>
       </div>
@@ -514,6 +572,19 @@ export default function LessonPlayerPage() {
       <ShortcutsModal
         open={shortcutsOpen}
         onClose={() => setShortcutsOpen(false)}
+      />
+
+      {/* Unsaved-notes guard — intercepts a lesson switch when the notes
+          panel has pending edits so they are never silently discarded. */}
+      <ConfirmModal
+        open={Boolean(pendingNavLesson)}
+        onClose={() => setPendingNavLesson(null)}
+        onConfirm={confirmPendingNav}
+        title="放弃未保存的笔记？"
+        description="你的笔记有未保存的修改，离开当前课时将丢失这些改动。"
+        confirmLabel="放弃并离开"
+        cancelLabel="留在本课时"
+        danger
       />
     </div>
   );

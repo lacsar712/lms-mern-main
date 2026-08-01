@@ -70,6 +70,7 @@ import {
   getMyEnrollments,
   unenroll as unenrollCourse,
 } from '../../services/enrollment.service.js';
+import { getMyNotes } from '../../services/note.service.js';
 import { requestCertificate } from '../../services/progress.service.js';
 import { ROUTES } from '../../utils/constants.js';
 import { generateCertificatePdf } from '../../utils/certificate.js';
@@ -78,6 +79,7 @@ import { cn } from '../../utils/cn.js';
 const ENROLLMENT_FETCH_LIMIT = 50;
 const RECOMMENDED_FETCH_LIMIT = 8;
 const RECOMMENDED_DISPLAY_LIMIT = 4;
+const RECENT_NOTES_LIMIT = 3;
 const SEARCH_DEBOUNCE_MS = 250;
 
 const dateFormatter = new Intl.DateTimeFormat('zh-CN', {
@@ -272,6 +274,59 @@ function CompletedCourseCard({ enrollment, onDownload, downloading }) {
         </div>
       </div>
     </article>
+  );
+}
+
+/* -------------------------------------------------------------------------- */
+/*  Recent notes                                                              */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * Resolve the deep-link back to the lesson a note belongs to. Both course
+ * and lesson are populated on the `/mine` feed, so we can build the full
+ * `/courses/:slug/learn/:lessonId` URL. Falls back to `null` (row rendered
+ * non-clickable) if the populated refs are missing (e.g. deleted lesson).
+ */
+const noteLessonHref = (note) => {
+  const slug = note?.courseId?.slug;
+  const lessonId = note?.lessonId?._id ?? note?.lessonId;
+  if (!slug || !lessonId) return null;
+  return ROUTES.lesson(slug, lessonId);
+};
+
+function RecentNoteRow({ note }) {
+  const href = noteLessonHref(note);
+  const courseTitle = note?.courseId?.title ?? '未命名课程';
+  const lessonTitle = note?.lessonId?.title ?? '课时';
+
+  const inner = (
+    <article
+      className="flex flex-col gap-1.5 rounded-2xl border border-border bg-bg p-4
+        shadow-xs transition-colors hover:border-border-strong"
+    >
+      <div className="flex items-center gap-2 text-xs text-text-muted">
+        {note.isPinned && (
+          <Icon name="Pin" size={12} className="text-primary" />
+        )}
+        <span className="truncate">{courseTitle}</span>
+        <span aria-hidden="true">·</span>
+        <span className="truncate">{lessonTitle}</span>
+      </div>
+      <p className="line-clamp-2 whitespace-pre-wrap text-sm text-text">
+        {note.bodyText}
+      </p>
+      <p className="text-xs text-text-subtle">
+        编辑于 {formatDate(note.lastEditedAt)}
+      </p>
+    </article>
+  );
+
+  if (!href) return inner;
+
+  return (
+    <Link to={href} className="block focus-visible:outline-none">
+      {inner}
+    </Link>
   );
 }
 
@@ -606,6 +661,8 @@ export default function StudentDashboardPage() {
   const [recommended, setRecommended] = useState([]);
   const [recommendedStatus, setRecommendedStatus] = useState('loading');
 
+  const [recentNotes, setRecentNotes] = useState([]);
+
   const [tableSearch, setTableSearch] = useState('');
   const debouncedSearch = useDebounce(tableSearch, SEARCH_DEBOUNCE_MS);
   const [tableSort, setTableSort] = useState({
@@ -656,10 +713,23 @@ export default function StudentDashboardPage() {
     }
   }, []);
 
+  const fetchRecentNotes = useCallback(async () => {
+    try {
+      const payload = await getMyNotes({ limit: RECENT_NOTES_LIMIT });
+      const items = payload?.data?.items ?? payload?.items ?? [];
+      setRecentNotes(items);
+    } catch {
+      // Recent notes are supplementary — the block hides itself on failure
+      // rather than surfacing an error on the dashboard.
+      setRecentNotes([]);
+    }
+  }, []);
+
   useEffect(() => {
     fetchEnrollments();
     fetchRecommended();
-  }, [fetchEnrollments, fetchRecommended]);
+    fetchRecentNotes();
+  }, [fetchEnrollments, fetchRecommended, fetchRecentNotes]);
 
   /* ----------------------------- derived sets ----------------------------- */
 
@@ -1020,6 +1090,39 @@ export default function StudentDashboardPage() {
                   downloadingCertId === (enrollment._id ?? enrollment.id)
                 }
               />
+            ))}
+          </div>
+        </section>
+      )}
+
+      {/* Recent notes ------------------------------------------------------- */}
+      {/* Lightweight entry point into the learner's private notes. Hidden
+          entirely when there are no notes so the dashboard stays compact.
+          Each row deep-links back to the lesson the note belongs to. */}
+      {recentNotes.length > 0 && (
+        <section aria-labelledby="recent-notes-heading" className="space-y-4">
+          <div className="flex items-end justify-between gap-4">
+            <div>
+              <h2
+                id="recent-notes-heading"
+                className="text-xl font-semibold text-text"
+              >
+                最近笔记
+              </h2>
+              <p className="text-sm text-text-muted">
+                回到你记下想法的课时，继续复习。
+              </p>
+            </div>
+            <Link
+              to={ROUTES.myNotes}
+              className="hidden text-sm font-medium text-primary hover:underline sm:inline-flex"
+            >
+              查看全部 →
+            </Link>
+          </div>
+          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+            {recentNotes.map((note) => (
+              <RecentNoteRow key={note._id ?? note.id} note={note} />
             ))}
           </div>
         </section>
