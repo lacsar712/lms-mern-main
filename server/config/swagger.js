@@ -116,6 +116,7 @@ const swaggerDefinition = {
     { name: 'Quizzes', description: 'Quiz authoring & student submission (graded server-side)' },
     { name: 'Enrollments', description: 'Student enrollment lifecycle' },
     { name: 'Progress', description: 'Lesson completion tracking & certificate eligibility' },
+    { name: 'LessonNotes', description: 'Private per-lesson learner notes (upsert, list, delete)' },
     { name: 'Uploads', description: 'Cloudinary signed uploads for images and video' },
     { name: 'Instructors', description: 'Public instructor profiles & course rosters' },
     { name: 'Admin', description: 'Platform metrics, user management, moderation queue' },
@@ -300,6 +301,20 @@ const swaggerDefinition = {
           lastAccessedLessonId: { type: 'string' },
           certificateIssuedAt: { type: 'string', format: 'date-time' },
           createdAt: { type: 'string', format: 'date-time' },
+        },
+      },
+      LessonNote: {
+        type: 'object',
+        properties: {
+          _id: { type: 'string' },
+          userId: { type: 'string' },
+          courseId: { type: 'string' },
+          lessonId: { type: 'string' },
+          bodyText: { type: 'string', example: 'Key concept: closure captures lexical scope.' },
+          isPinned: { type: 'boolean', example: false },
+          lastEditedAt: { type: 'string', format: 'date-time' },
+          createdAt: { type: 'string', format: 'date-time' },
+          updatedAt: { type: 'string', format: 'date-time' },
         },
       },
       UploadResult: {
@@ -1244,6 +1259,96 @@ const swaggerDefinition = {
         parameters: [idParam('id', 'Lesson ObjectId')],
         responses: {
           200: jsonResponse('Pointer updated.', '#/components/schemas/ApiSuccess'),
+          ...errorResponses,
+        },
+      },
+    },
+
+    // =====================================================================
+    // LESSON NOTES (private per-learner notes)
+    // =====================================================================
+    '/api/lesson-notes/mine': {
+      get: {
+        tags: ['LessonNotes'],
+        summary: 'List my lesson notes',
+        description:
+          'Paginated feed of the requester’s own notes across all courses. Pinned notes first, then by lastEditedAt desc.',
+        security: bearer,
+        parameters: [
+          ...pageQuery,
+          { name: 'q', in: 'query', schema: { type: 'string' }, description: 'Case-insensitive substring filter on bodyText' },
+          { name: 'pinnedOnly', in: 'query', schema: { type: 'boolean' }, description: 'When true, only pinned notes are returned' },
+          { name: 'courseId', in: 'query', schema: { type: 'string', pattern: '^[a-f0-9]{24}$' }, description: 'Filter notes to a single course' },
+        ],
+        responses: {
+          200: jsonResponse('Paginated notes (populated course + lesson).', '#/components/schemas/Pagination'),
+          ...errorResponses,
+        },
+      },
+    },
+    '/api/lesson-notes/mine/summary': {
+      get: {
+        tags: ['LessonNotes'],
+        summary: 'Per-course note counts',
+        description:
+          'Server-side aggregate of note count and pinned count per course for the requester. Optional courseId narrows the aggregate.',
+        security: bearer,
+        parameters: [
+          { name: 'courseId', in: 'query', schema: { type: 'string', pattern: '^[a-f0-9]{24}$' }, description: 'Optional course filter' },
+        ],
+        responses: {
+          200: jsonResponse('Per-course counts.', '#/components/schemas/ApiSuccess'),
+          ...errorResponses,
+        },
+      },
+    },
+    '/api/lesson-notes/{lessonId}': {
+      put: {
+        tags: ['LessonNotes'],
+        summary: 'Upsert my note on a lesson',
+        description:
+          'Creates the note on first save; subsequent saves update the same document. Requester must be enrolled in the parent course.',
+        security: bearer,
+        parameters: [idParam('lessonId', 'Lesson ObjectId')],
+        requestBody: {
+          required: true,
+          content: {
+            'application/json': {
+              schema: {
+                type: 'object',
+                required: ['bodyText'],
+                properties: {
+                  bodyText: { type: 'string', minLength: 1, maxLength: 2000, example: 'Review: useEffect cleanup.' },
+                  isPinned: { type: 'boolean', default: false },
+                },
+              },
+            },
+          },
+        },
+        responses: {
+          200: jsonResponse('Saved note.', '#/components/schemas/LessonNote'),
+          ...errorResponses,
+        },
+      },
+      get: {
+        tags: ['LessonNotes'],
+        summary: 'Read my note on a lesson',
+        description: "Returns `{ note: null }` (200) when the learner hasn't written a note yet.",
+        security: bearer,
+        parameters: [idParam('lessonId', 'Lesson ObjectId')],
+        responses: {
+          200: jsonResponse('The note (or null).', '#/components/schemas/ApiSuccess'),
+          ...errorResponses,
+        },
+      },
+      delete: {
+        tags: ['LessonNotes'],
+        summary: 'Delete my note on a lesson',
+        description: 'Idempotent — deleting a note that does not exist still returns 200.',
+        security: bearer,
+        parameters: [idParam('lessonId', 'Lesson ObjectId')],
+        responses: {
+          200: jsonResponse('Deleted.', '#/components/schemas/ApiSuccess'),
           ...errorResponses,
         },
       },

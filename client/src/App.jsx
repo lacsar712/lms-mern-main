@@ -89,6 +89,7 @@ const LessonPlayerPage = lazy(() =>
   import('./pages/student/LessonPlayerPage.jsx'),
 );
 const QuizPage = lazy(() => import('./pages/student/QuizPage.jsx'));
+const MyNotesPage = lazy(() => import('./pages/student/MyNotesPage.jsx'));
 
 // Instructor
 const InstructorDashboardPage = lazy(() =>
@@ -172,6 +173,7 @@ export default function App() {
 
         <Route element={<ProtectedRoute />}>
           <Route path="dashboard" element={<StudentDashboardPage />} />
+          <Route path="dashboard/notes" element={<MyNotesPage />} />
         </Route>
 
         <Route element={<InstructorRoute />}>

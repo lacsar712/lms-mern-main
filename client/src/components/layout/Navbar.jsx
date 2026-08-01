@@ -179,6 +179,12 @@ const UserMenu = ({ user, isAdmin, onLogout, onNavigate }) => {
       onSelect: () => onNavigate(ROUTES.dashboard),
     },
     {
+      id: 'notes',
+      label: '我的笔记',
+      icon: 'StickyNote',
+      onSelect: () => onNavigate(ROUTES.myNotes),
+    },
+    {
       id: 'settings',
       label: '设置',
       icon: 'Settings',
