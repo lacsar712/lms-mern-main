@@ -1,0 +1,39 @@
+# Stage 1: build the Vite SPA
+FROM node:20-alpine AS builder
+
+WORKDIR /app
+
+COPY package*.json ./
+RUN npm ci
+
+COPY . .
+
+ARG VITE_API_BASE_URL=/api
+ARG VITE_SITE_URL=http://localhost:731
+ARG VITE_APP_NAME=Lumen LMS
+ARG VITE_FEATURE_CERTIFICATES=true
+ARG VITE_FEATURE_HLS=false
+ARG VITE_FEATURE_COMMAND_PALETTE=true
+ARG VITE_FEATURE_BETA_QUIZ_TIMER=false
+ARG VITE_FEATURE_ANALYTICS=false
+
+ENV VITE_API_BASE_URL=$VITE_API_BASE_URL \
+    VITE_SITE_URL=$VITE_SITE_URL \
+    VITE_APP_NAME=$VITE_APP_NAME \
+    VITE_FEATURE_CERTIFICATES=$VITE_FEATURE_CERTIFICATES \
+    VITE_FEATURE_HLS=$VITE_FEATURE_HLS \
+    VITE_FEATURE_COMMAND_PALETTE=$VITE_FEATURE_COMMAND_PALETTE \
+    VITE_FEATURE_BETA_QUIZ_TIMER=$VITE_FEATURE_BETA_QUIZ_TIMER \
+    VITE_FEATURE_ANALYTICS=$VITE_FEATURE_ANALYTICS
+
+RUN npm run build
+
+# Stage 2: serve with nginx (SPA + /api reverse proxy)
+FROM nginx:alpine
+
+COPY --from=builder /app/dist /usr/share/nginx/html
+COPY nginx.conf /etc/nginx/conf.d/default.conf
+
+EXPOSE 80
+
+CMD ["nginx", "-g", "daemon off;"]

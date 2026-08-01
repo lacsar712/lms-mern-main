@@ -1,0 +1,67 @@
+{
+  "common": {
+    "loading": "加载中…",
+    "error": "出了点问题",
+    "retry": "重试",
+    "cancel": "取消",
+    "save": "保存",
+    "delete": "删除",
+    "confirm": "确认",
+    "close": "关闭",
+    "back": "返回",
+    "next": "下一步",
+    "previous": "上一步",
+    "search": "搜索"
+  },
+  "nav": {
+    "courses": "课程",
+    "myLearning": "我的学习",
+    "teach": "授课",
+    "dashboard": "学习中心",
+    "settings": "设置",
+    "logout": "退出登录"
+  },
+  "auth": {
+    "login": "登录",
+    "register": "注册",
+    "forgotPassword": "忘记密码？",
+    "email": "邮箱",
+    "password": "密码",
+    "name": "姓名",
+    "verifyEmailPending": "请查收邮箱以完成验证。"
+  },
+  "catalog": {
+    "title": "浏览课程",
+    "empty": "没有符合筛选条件的课程",
+    "reset": "重置筛选",
+    "filterCategory": "分类",
+    "filterLevel": "难度",
+    "filterLanguage": "语言"
+  },
+  "course": {
+    "enroll": "报名",
+    "continueLearning": "继续学习",
+    "lessonsCount": "{{count}} 课时",
+    "lessonsCount_plural": "{{count}} 课时",
+    "duration": "{{minutes}} 分钟",
+    "level": {
+      "beginner": "入门",
+      "intermediate": "进阶",
+      "advanced": "高级"
+    }
+  },
+  "quiz": {
+    "start": "开始测验",
+    "submit": "提交",
+    "retake": "重新测验",
+    "passed": "已通过！",
+    "notYet": "尚未通过",
+    "timeLeft": "剩余时间",
+    "tabSwitchWarning": "检测到切换标签页 — 请保持专注，以免影响测验有效性。"
+  },
+  "footer": {
+    "about": "关于",
+    "terms": "条款",
+    "privacy": "隐私"
+  }
+}

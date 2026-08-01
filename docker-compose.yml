@@ -1,0 +1,76 @@
+services:
+  mongo:
+    image: mongo:7
+    restart: always
+    volumes:
+      - mongo_data:/data/db
+    healthcheck:
+      test: ["CMD", "mongosh", "--eval", "db.adminCommand('ping')"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+
+  redis:
+    image: redis:7-alpine
+    restart: always
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+
+  server:
+    build: ./server
+    restart: always
+    environment:
+      NODE_ENV: development
+      PORT: "5000"
+      CLIENT_URL: http://localhost:731
+      CORS_ORIGINS: http://localhost:731
+      MONGO_URI: mongodb://mongo:27017/lms
+      REDIS_URL: redis://redis:6379
+      JWT_ACCESS_SECRET: docker_dev_access_secret_change_me_32chars
+      JWT_REFRESH_SECRET: docker_dev_refresh_secret_change_me_32chars
+      JWT_ACCESS_EXPIRES_IN: 15m
+      JWT_REFRESH_EXPIRES_IN: 7d
+      REFRESH_COOKIE_NAME: lms.refresh
+      ADMIN_EMAIL: admin@example.com
+      ADMIN_PASSWORD: Admin123!
+      ADMIN_NAME: 站点管理员
+      BCRYPT_ROUNDS: "10"
+      MAX_LOGIN_ATTEMPTS: "10"
+      LOCK_DURATION_MIN: "15"
+      EMAIL_VERIFICATION_TTL_MIN: "1440"
+      PASSWORD_RESET_TTL_MIN: "15"
+      LOG_LEVEL: info
+      FEATURE_CERTIFICATES: "true"
+      FEATURE_HLS: "false"
+      FEATURE_BETA_QUIZ_TIMER: "false"
+      SEED_ON_START: "true"
+    depends_on:
+      mongo:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  client:
+    build:
+      context: ./client
+      args:
+        VITE_API_BASE_URL: /api
+        VITE_SITE_URL: http://localhost:731
+        VITE_APP_NAME: Lumen LMS
+        VITE_FEATURE_CERTIFICATES: "true"
+        VITE_FEATURE_HLS: "false"
+        VITE_FEATURE_COMMAND_PALETTE: "true"
+        VITE_FEATURE_BETA_QUIZ_TIMER: "false"
+        VITE_FEATURE_ANALYTICS: "false"
+    ports:
+      - "731:80"
+    depends_on:
+      - server
+    restart: always
+
+volumes:
+  mongo_data:

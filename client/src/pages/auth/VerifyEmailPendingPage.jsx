@@ -1,0 +1,172 @@
+/**
+ * `VerifyEmailPendingPage` — `/verify-email/pending`.
+ *
+ * Landing page for the post-register flow and the "didn't get the email"
+ * recovery path. Shows the user's address (when authenticated) and a
+ * resend button protected by a 60-second client-side cooldown so a
+ * panicked user can't click their way past the server-side rate limit.
+ *
+ * Anonymous visitors (e.g. somebody pasted the URL after closing the
+ * browser tab) get a small email field so they can still kick off a
+ * resend without signing in. The server returns the same generic envelope
+ * regardless of whether the email exists, preserving the no-enumeration
+ * guarantee.
+ */
+
+import { useEffect, useRef, useState } from 'react';
+import { Link } from 'react-router-dom';
+
+import { Seo } from '../../components/seo/index.js';
+import {
+  Alert,
+  Button,
+  FormField,
+  Icon,
+  Input,
+  toast,
+} from '../../components/ui/index.js';
+import { useAuth } from '../../context/useAuth.js';
+import { useDocumentTitle } from '../../hooks/useDocumentTitle.js';
+import * as authService from '../../services/auth.service.js';
+import { ROUTES } from '../../utils/constants.js';
+import AuthShell from './_AuthShell.jsx';
+
+const RESEND_COOLDOWN_S = 60;
+const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+export default function VerifyEmailPendingPage() {
+  useDocumentTitle('验证你的邮箱');
+  const { user, isAuthenticated, isEmailVerified } = useAuth();
+
+  const knownEmail = user?.email ?? '';
+  const [email, setEmail] = useState(knownEmail);
+  const [emailError, setEmailError] = useState('');
+  const [submitting, setSubmitting] = useState(false);
+  const [cooldown, setCooldown] = useState(0);
+  const intervalRef = useRef(null);
+
+  useEffect(() => {
+    if (cooldown <= 0) return undefined;
+    intervalRef.current = setInterval(() => {
+      setCooldown((value) => (value <= 1 ? 0 : value - 1));
+    }, 1000);
+    return () => clearInterval(intervalRef.current);
+  }, [cooldown]);
+
+  if (isAuthenticated && isEmailVerified) {
+    return (
+      <>
+        <Seo title="邮箱已验证" noIndex />
+        <AuthShell
+          title="一切就绪"
+          subtitle="你的邮箱已验证。准备好后随时返回工作台继续学习。"
+        >
+          <Button
+            as={Link}
+            to={ROUTES.dashboard}
+            className="w-full"
+            size="lg"
+            rightIcon={<Icon name="ArrowRight" size={16} />}
+          >
+            前往工作台
+          </Button>
+        </AuthShell>
+      </>
+    );
+  }
+
+  const handleResend = async (event) => {
+    event?.preventDefault();
+    if (cooldown > 0 || submitting) return;
+
+    let target = knownEmail;
+    if (!isAuthenticated) {
+      const trimmed = email.trim();
+      if (!trimmed) {
+        setEmailError('请输入邮箱。');
+        return;
+      }
+      if (!EMAIL_REGEX.test(trimmed)) {
+        setEmailError('请输入有效的邮箱地址。');
+        return;
+      }
+      target = trimmed;
+      setEmailError('');
+    }
+
+    setSubmitting(true);
+    try {
+      await authService.resendVerification(target);
+      toast.success('如果账号尚未验证，新的链接即将发送。');
+      setCooldown(RESEND_COOLDOWN_S);
+    } catch (err) {
+      toast.error(err?.message || '暂时无法重新发送，请稍后再试。');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <>
+      <Seo title="验证你的邮箱" noIndex />
+      <AuthShell
+        title="请查收收件箱"
+        subtitle={
+          knownEmail
+            ? `我们已向 ${knownEmail} 发送验证链接。点击链接即可激活账号。`
+            : '我们已向你的邮箱发送验证链接。点击链接即可激活账号。'
+        }
+        footerLink={
+          <>
+            账号不对？{' '}
+            <Link
+              to={ROUTES.login}
+              className="font-medium text-primary hover:underline underline-offset-4"
+            >
+              用其他账号登录
+            </Link>
+          </>
+        }
+      >
+        <div className="space-y-5">
+          <Alert variant="info" title="没有收到邮件？">
+            请检查垃圾邮件文件夹，或点击下方按钮重新发送。
+            链接将在 24 小时后失效。
+          </Alert>
+
+          <form noValidate onSubmit={handleResend} className="flex flex-col gap-4">
+            {!isAuthenticated && (
+              <FormField label="邮箱" required error={emailError}>
+                {(props) => (
+                  <Input
+                    {...props}
+                    type="email"
+                    autoComplete="email"
+                    inputMode="email"
+                    placeholder="you@example.com"
+                    value={email}
+                    onChange={(event) => setEmail(event.target.value)}
+                    leadingIcon={<Icon name="Mail" size={18} />}
+                  />
+                )}
+              </FormField>
+            )}
+
+            <Button
+              type="submit"
+              size="lg"
+              loading={submitting}
+              disabled={cooldown > 0}
+              leftIcon={!submitting && <Icon name="MailPlus" size={18} />}
+              className="w-full"
+            >
+              {cooldown > 0
+                ? `${cooldown} 秒后可重发`
+                : '重新发送验证邮件'}
+            </Button>
+          </form>
+        </div>
+      </AuthShell>
+    </>
+  );
+}

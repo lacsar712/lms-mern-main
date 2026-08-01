@@ -1,0 +1,829 @@
+/**
+ * Student lesson player — `/courses/:slug/learn/:lessonId?`.
+ *
+ * Distraction-free reader/player surface composed by `LearnLayout` (dark,
+ * minimal chrome). The page owns:
+ *
+ *   - The full curriculum tree (left rail), powered by the same
+ *     enrollment-gated `getCurriculum` endpoint the marketing page uses
+ *     so we never duplicate gating logic on the client.
+ *   - The active lesson canvas (video or text) in the center column.
+ *   - Course-level progress (`getCourseProgress`) for the percentage
+ *     strip at the top, the curriculum drawer's checkmarks, and the
+ *     completion confetti when the user crosses 100%.
+ *
+ * Resume behaviour:
+ *   When the URL omits `:lessonId` we resolve it locally — preferring the
+ *   `lastAccessedLesson` from the progress payload, then falling back to
+ *   the first lesson — and replace the URL so refresh / share lands on
+ *   the same lesson. `progress.setLastAccessed(lessonId)` is also fired
+ *   on every lesson switch so the dashboard's "Continue learning" tile
+ *   stays current.
+ *
+ * Keyboard:
+ *   - `Space` → play/pause (delegated to the underlying `<video>`).
+ *   - `←` / `→` → previous / next lesson.
+ *   - `↑` / `↓` → previous / next lesson (alias — matches the
+ *     curriculum drawer's up/down focus order).
+ *   - `c` → toggle complete on the current lesson.
+ *   - `?` → opens the shortcut KBD modal.
+ *   Editable elements (inputs / textareas / contenteditable) are
+ *   excluded so typing in the future review/notes box never hijacks the
+ *   shortcut keys.
+ *
+ * Auto-advance:
+ *   When `preferences.playback.autoplayNext === true` and the active
+ *   video lesson reaches the end, an inline 5-second countdown overlays
+ *   the player. The user can cancel; otherwise we navigate to the next
+ *   lesson automatically. The timer is cleared on unmount, lesson
+ *   switch, manual cancel, or when the user disables the preference.
+ *
+ * Security:
+ *   `EnrolledRoute` blocks unauthenticated/unenrolled access AND the
+ *   server projects `videoUrl` / `content` only when the requester is
+ *   an enrolled learner (or owner/admin). The client cannot bypass
+ *   enrollment by hand-crafting URLs.
+ */
+
+import {
+  Suspense,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
+import { createPortal } from 'react-dom';
+import {
+  Link,
+  Navigate,
+  useNavigate,
+  useParams,
+} from 'react-router-dom';
+
+import { PlayerCurriculumDrawer } from '../../components/lesson/PlayerCurriculumDrawer.jsx';
+import {
+  Button,
+  ConfettiBurst,
+  EmptyState,
+  Icon,
+  IconButton,
+  KBD,
+  Modal,
+  ProgressBar,
+  Spinner,
+  toast,
+} from '../../components/ui/index.js';
+import { usePreferences } from '../../context/usePreferences.js';
+import { useDocumentTitle } from '../../hooks/useDocumentTitle.js';
+import * as courseService from '../../services/course.service.js';
+import * as progressService from '../../services/progress.service.js';
+import { ROUTES } from '../../utils/constants.js';
+import { formatDuration } from '../../utils/formatDuration.js';
+import { cn } from '../../utils/cn.js';
+import { lazyWithReload } from '../../utils/lazyWithReload.js';
+
+const ReactPlayer = lazyWithReload(() => import('react-player'));
+
+const AUTO_ADVANCE_SECONDS = 5;
+
+// ---------------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------------
+
+const flattenLessons = (sections = []) =>
+  sections.flatMap((section) => section.lessons ?? []);
+
+const findLessonById = (sections, lessonId) => {
+  if (!lessonId) return null;
+  for (const section of sections) {
+    for (const lesson of section.lessons ?? []) {
+      if (String(lesson._id) === String(lessonId)) return lesson;
+    }
+  }
+  return null;
+};
+
+const isEditableTarget = (target) => {
+  if (!target) return false;
+  if (target.isContentEditable) return true;
+  const tag = target.tagName?.toLowerCase();
+  return tag === 'input' || tag === 'textarea' || tag === 'select';
+};
+
+// ---------------------------------------------------------------------------
+// Page
+// ---------------------------------------------------------------------------
+
+export default function LessonPlayerPage() {
+  const { slug, lessonId } = useParams();
+  const navigate = useNavigate();
+  const { preferences } = usePreferences();
+
+  const [data, setData] = useState({
+    status: 'loading',
+    course: null,
+    sections: [],
+    progress: null,
+    error: null,
+  });
+  const [drawerCollapsed, setDrawerCollapsed] = useState(false);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [autoAdvanceCountdown, setAutoAdvanceCountdown] = useState(null);
+  const [confettiKey, setConfettiKey] = useState(null);
+  const [markPending, setMarkPending] = useState(false);
+
+  const playerRef = useRef(null);
+  const autoAdvanceTimerRef = useRef(null);
+  const previousPercentRef = useRef(0);
+
+  // -------------------------------------------------------------------------
+  // Data fetching: course + curriculum + progress in parallel.
+  // -------------------------------------------------------------------------
+
+  const loadAll = useCallback(async () => {
+    if (!slug) return;
+    setData((prev) => ({ ...prev, status: 'loading', error: null }));
+
+    try {
+      const [courseResp, curriculumResp] = await Promise.all([
+        courseService.getCourseBySlug(slug),
+        courseService.getCurriculum(slug),
+      ]);
+      const course = courseResp?.course ?? courseResp?.data ?? courseResp;
+      const sections =
+        curriculumResp?.data?.sections ?? curriculumResp?.sections ?? [];
+
+      let progress = null;
+      try {
+        const progressResp = await progressService.getCourseProgress(
+          course._id,
+        );
+        progress = progressResp?.data ?? progressResp ?? null;
+      } catch {
+        progress = null;
+      }
+
+      setData({ status: 'ready', course, sections, progress, error: null });
+    } catch (error) {
+      setData({
+        status: 'error',
+        course: null,
+        sections: [],
+        progress: null,
+        error: error?.message ?? '无法加载此课程。',
+      });
+    }
+  }, [slug]);
+
+  useEffect(() => {
+    loadAll();
+  }, [loadAll]);
+
+  // -------------------------------------------------------------------------
+  // Derived values: lesson list, navigation pointers, completion set.
+  // -------------------------------------------------------------------------
+
+  const allLessons = useMemo(
+    () => flattenLessons(data.sections),
+    [data.sections],
+  );
+
+  const completedSet = useMemo(
+    () => new Set((data.progress?.completedLessons ?? []).map(String)),
+    [data.progress],
+  );
+
+  const resumeLessonId = useMemo(() => {
+    const last = data.progress?.lastAccessedLesson;
+    if (last && findLessonById(data.sections, last)) return String(last);
+    return allLessons[0]?._id ? String(allLessons[0]._id) : null;
+  }, [allLessons, data.progress, data.sections]);
+
+  const currentLesson = useMemo(
+    () => findLessonById(data.sections, lessonId),
+    [data.sections, lessonId],
+  );
+
+  const currentIndex = useMemo(() => {
+    if (!currentLesson) return -1;
+    return allLessons.findIndex(
+      (lesson) => String(lesson._id) === String(currentLesson._id),
+    );
+  }, [allLessons, currentLesson]);
+
+  const prevLesson = currentIndex > 0 ? allLessons[currentIndex - 1] : null;
+  const nextLesson =
+    currentIndex >= 0 && currentIndex < allLessons.length - 1
+      ? allLessons[currentIndex + 1]
+      : null;
+
+  const isCurrentCompleted = currentLesson
+    ? completedSet.has(String(currentLesson._id))
+    : false;
+
+  useDocumentTitle(currentLesson?.title ?? data.course?.title ?? '学习中');
+
+  // -------------------------------------------------------------------------
+  // URL: resume from lastAccessedLesson when `:lessonId` is omitted.
+  // -------------------------------------------------------------------------
+
+  useEffect(() => {
+    if (data.status !== 'ready') return;
+    if (lessonId) return;
+    if (!resumeLessonId || !data.course?.slug) return;
+    navigate(ROUTES.lesson(data.course.slug, resumeLessonId), {
+      replace: true,
+    });
+  }, [data.status, data.course, lessonId, resumeLessonId, navigate]);
+
+  // -------------------------------------------------------------------------
+  // Side-effect: stamp lastAccessed on the server every lesson switch.
+  // -------------------------------------------------------------------------
+
+  useEffect(() => {
+    if (!currentLesson?._id) return;
+    progressService.setLastAccessed(currentLesson._id).catch(() => {
+      /* non-blocking — pointer staleness is harmless */
+    });
+  }, [currentLesson?._id]);
+
+  // -------------------------------------------------------------------------
+  // Confetti when crossing the 100% threshold for the first time.
+  // -------------------------------------------------------------------------
+
+  useEffect(() => {
+    const percent = Number(data.progress?.progressPercent ?? 0);
+    if (percent >= 100 && previousPercentRef.current < 100) {
+      setConfettiKey(Date.now());
+    }
+    previousPercentRef.current = percent;
+  }, [data.progress?.progressPercent]);
+
+  // -------------------------------------------------------------------------
+  // Auto-advance countdown lifecycle.
+  // -------------------------------------------------------------------------
+
+  const cancelAutoAdvance = useCallback(() => {
+    if (autoAdvanceTimerRef.current) {
+      clearInterval(autoAdvanceTimerRef.current);
+      autoAdvanceTimerRef.current = null;
+    }
+    setAutoAdvanceCountdown(null);
+  }, []);
+
+  const goToLesson = useCallback(
+    (lesson) => {
+      if (!lesson || !data.course?.slug) return;
+      cancelAutoAdvance();
+      navigate(ROUTES.lesson(data.course.slug, lesson._id));
+    },
+    [cancelAutoAdvance, data.course, navigate],
+  );
+
+  // Always cancel on unmount or lesson change to avoid stale countdowns.
+  useEffect(() => () => cancelAutoAdvance(), [cancelAutoAdvance]);
+  useEffect(() => cancelAutoAdvance, [lessonId, cancelAutoAdvance]);
+
+  const startAutoAdvance = useCallback(() => {
+    if (!nextLesson) return;
+    if (autoAdvanceTimerRef.current) return;
+
+    setAutoAdvanceCountdown(AUTO_ADVANCE_SECONDS);
+    autoAdvanceTimerRef.current = setInterval(() => {
+      setAutoAdvanceCountdown((value) => {
+        if (value === null) return null;
+        if (value <= 1) {
+          clearInterval(autoAdvanceTimerRef.current);
+          autoAdvanceTimerRef.current = null;
+          // Defer navigation out of the setState callback.
+          setTimeout(() => goToLesson(nextLesson), 0);
+          return null;
+        }
+        return value - 1;
+      });
+    }, 1000);
+  }, [goToLesson, nextLesson]);
+
+  // -------------------------------------------------------------------------
+  // Mark complete / incomplete.
+  // -------------------------------------------------------------------------
+
+  const handleToggleComplete = useCallback(async () => {
+    if (!currentLesson?._id || markPending) return;
+    setMarkPending(true);
+    try {
+      const fn = isCurrentCompleted
+        ? progressService.markIncomplete
+        : progressService.markComplete;
+      const resp = await fn(currentLesson._id);
+      const nextProgress = resp?.data ?? resp;
+      setData((prev) => ({ ...prev, progress: nextProgress ?? prev.progress }));
+      if (!isCurrentCompleted) {
+        toast.success('课时已标记为完成');
+      }
+    } catch (error) {
+      toast.error(error?.message ?? '无法更新进度。');
+    } finally {
+      setMarkPending(false);
+    }
+  }, [currentLesson?._id, isCurrentCompleted, markPending]);
+
+  // -------------------------------------------------------------------------
+  // Keyboard shortcuts.
+  // -------------------------------------------------------------------------
+
+  useEffect(() => {
+    const onKeyDown = (event) => {
+      if (isEditableTarget(event.target)) return;
+      if (event.metaKey || event.ctrlKey || event.altKey) return;
+
+      if (event.key === '?') {
+        event.preventDefault();
+        setShortcutsOpen(true);
+        return;
+      }
+      if (event.key === 'Escape' && shortcutsOpen) {
+        setShortcutsOpen(false);
+        return;
+      }
+      // ←/→ are the canonical "previous/next" keys for media navigation
+      // (matches YouTube, Coursera). We also accept ↑/↓ as aliases so
+      // keyboard users coming straight from the curriculum drawer's
+      // up/down focus model don't have to switch hands.
+      if ((event.key === 'ArrowRight' || event.key === 'ArrowDown') && nextLesson) {
+        event.preventDefault();
+        goToLesson(nextLesson);
+        return;
+      }
+      if ((event.key === 'ArrowLeft' || event.key === 'ArrowUp') && prevLesson) {
+        event.preventDefault();
+        goToLesson(prevLesson);
+        return;
+      }
+      if (event.key.toLowerCase() === 'c' && currentLesson) {
+        event.preventDefault();
+        handleToggleComplete();
+        return;
+      }
+      if (event.key === ' ' && currentLesson?.type === 'video') {
+        // Forward space to the underlying <video>; only intervene if the
+        // player isn't already focused so we don't double-toggle.
+        const videoEl = playerRef.current?.querySelector?.('video');
+        if (videoEl && document.activeElement !== videoEl) {
+          event.preventDefault();
+          if (videoEl.paused) videoEl.play();
+          else videoEl.pause();
+        }
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [
+    currentLesson,
+    goToLesson,
+    handleToggleComplete,
+    nextLesson,
+    prevLesson,
+    shortcutsOpen,
+  ]);
+
+  // -------------------------------------------------------------------------
+  // Render
+  // -------------------------------------------------------------------------
+
+  if (data.status === 'loading') {
+    return (
+      <div className="flex h-full items-center justify-center">
+        <Spinner label="正在加载课时…" />
+      </div>
+    );
+  }
+
+  if (data.status === 'error' || !data.course) {
+    return (
+      <div className="flex h-full items-center justify-center p-8">
+        <EmptyState
+          icon="AlertTriangle"
+          title="无法加载此课时"
+          description={data.error ?? '请稍后再试。'}
+          action={
+            <Button onClick={loadAll}>
+              <Icon name="RefreshCw" size={16} />
+              重试
+            </Button>
+          }
+        />
+      </div>
+    );
+  }
+
+  if (allLessons.length === 0) {
+    return (
+      <div className="flex h-full items-center justify-center p-8">
+        <EmptyState
+          icon="BookOpen"
+          title="本课程暂无课时"
+          description="讲师尚未为本课程发布任何课时。"
+          action={
+            <Link to={ROUTES.courseDetail(slug)}>
+              <Button variant="outline">返回课程</Button>
+            </Link>
+          }
+        />
+      </div>
+    );
+  }
+
+  // Resume redirect is in flight — render nothing to avoid a UI flash.
+  if (!lessonId) return null;
+
+  // The URL pointed at a lesson id that doesn't exist in this curriculum
+  // (deleted, or belongs to a different course). Send the user back to
+  // the course detail page so they can pick a real lesson.
+  if (!currentLesson) {
+    return <Navigate to={ROUTES.courseDetail(slug)} replace />;
+  }
+
+  const progressPercent = Math.round(
+    Number(data.progress?.progressPercent ?? 0),
+  );
+
+  return (
+    <div className="flex h-full flex-col">
+      <HeaderPortal
+        course={data.course}
+        progressPercent={progressPercent}
+        completedCount={completedSet.size}
+        totalLessons={data.progress?.totalLessons ?? allLessons.length}
+      />
+
+      <div className="flex flex-1 min-h-0">
+        <PlayerCurriculumDrawer
+          sections={data.sections}
+          currentLessonId={currentLesson._id}
+          completedLessonIds={[...completedSet]}
+          collapsed={drawerCollapsed}
+          onToggleCollapsed={setDrawerCollapsed}
+          onSelectLesson={goToLesson}
+        />
+
+        <div className="flex-1 min-w-0 overflow-y-auto">
+          <div className="mx-auto flex max-w-4xl flex-col gap-6 px-4 py-6 sm:px-8 sm:py-10">
+            {currentLesson.type === 'video' ? (
+              <VideoCanvas
+                lesson={currentLesson}
+                course={data.course}
+                playerRef={playerRef}
+                defaultSpeed={preferences.playback?.defaultSpeed ?? 1}
+                onEnded={() => {
+                  if (preferences.playback?.autoplayNext && nextLesson) {
+                    startAutoAdvance();
+                  }
+                }}
+                autoAdvanceCountdown={autoAdvanceCountdown}
+                onCancelAutoAdvance={cancelAutoAdvance}
+              />
+            ) : (
+              <TextCanvas lesson={currentLesson} />
+            )}
+
+            <LessonHeader lesson={currentLesson} />
+
+            <LessonActionRow
+              lesson={currentLesson}
+              isCompleted={isCurrentCompleted}
+              isPending={markPending}
+              onToggleComplete={handleToggleComplete}
+              onPrev={prevLesson ? () => goToLesson(prevLesson) : null}
+              onNext={nextLesson ? () => goToLesson(nextLesson) : null}
+              prevLesson={prevLesson}
+              nextLesson={nextLesson}
+              courseSlug={data.course.slug}
+              onShowShortcuts={() => setShortcutsOpen(true)}
+            />
+          </div>
+        </div>
+      </div>
+
+      {confettiKey && (
+        <ConfettiBurst key={confettiKey} onDone={() => setConfettiKey(null)} />
+      )}
+
+      <ShortcutsModal
+        open={shortcutsOpen}
+        onClose={() => setShortcutsOpen(false)}
+      />
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Header portal — injects course title + progress into the LearnLayout slot.
+// ---------------------------------------------------------------------------
+
+function HeaderPortal({ course, progressPercent, completedCount, totalLessons }) {
+  const [target, setTarget] = useState(null);
+
+  useEffect(() => {
+    setTarget(document.getElementById('lesson-title-slot'));
+  }, []);
+
+  if (!target) return null;
+
+  return createPortal(
+    <div className="flex w-full items-center gap-4 whitespace-normal overflow-visible text-left">
+      <Link
+        to={ROUTES.courseDetail(course.slug)}
+        className="min-w-0 truncate text-sm font-medium text-text hover:underline"
+      >
+        {course.title}
+      </Link>
+      <div className="hidden flex-1 items-center gap-3 sm:flex">
+        <ProgressBar
+          value={progressPercent}
+          size="sm"
+          className="flex-1"
+          aria-label="课程进度"
+        />
+        <span className="shrink-0 tabular-nums text-xs text-text-muted">
+          {progressPercent}% · {completedCount}/{totalLessons}
+        </span>
+      </div>
+    </div>,
+    target,
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Video canvas — lazy ReactPlayer + auto-advance overlay.
+// ---------------------------------------------------------------------------
+
+function VideoCanvas({
+  lesson,
+  course,
+  playerRef,
+  defaultSpeed,
+  onEnded,
+  autoAdvanceCountdown,
+  onCancelAutoAdvance,
+}) {
+  if (!lesson.videoUrl) {
+    return (
+      <div className="aspect-video w-full overflow-hidden rounded-xl border border-border bg-bg-subtle">
+        <div className="flex h-full items-center justify-center p-8 text-center">
+          <EmptyState
+            icon="VideoOff"
+            title="视频不可用"
+            description="讲师尚未上传本课时的视频。"
+            size="sm"
+          />
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div
+      ref={playerRef}
+      className="relative aspect-video w-full overflow-hidden rounded-xl bg-black shadow-lg"
+    >
+      <Suspense
+        fallback={
+          <div className="absolute inset-0 flex items-center justify-center">
+            <Spinner label="正在加载播放器…" />
+          </div>
+        }
+      >
+        <ReactPlayer
+          src={lesson.videoUrl}
+          controls
+          width="100%"
+          height="100%"
+          poster={course.thumbnail}
+          playbackRate={defaultSpeed}
+          onEnded={onEnded}
+          style={{ position: 'absolute', inset: 0 }}
+        />
+      </Suspense>
+
+      {autoAdvanceCountdown !== null && (
+        <div className="pointer-events-none absolute inset-x-0 bottom-0 flex justify-center pb-6">
+          <div className="pointer-events-auto flex items-center gap-3 rounded-full border border-border-strong bg-bg/90 px-4 py-2 text-sm shadow-lg backdrop-blur-md">
+            <Icon name="SkipForward" size={14} className="text-primary" />
+            <span className="text-text">
+              下一课时倒计时{' '}
+              <strong className="tabular-nums">{autoAdvanceCountdown}s</strong>
+            </span>
+            <button
+              type="button"
+              onClick={onCancelAutoAdvance}
+              className="text-xs font-medium text-text-muted hover:text-text underline-offset-4 hover:underline"
+            >
+              取消
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Text canvas — safe text rendering (never `dangerouslySetInnerHTML`).
+// ---------------------------------------------------------------------------
+
+function TextCanvas({ lesson }) {
+  if (!lesson.content) {
+    return (
+      <div className="rounded-xl border border-border bg-bg-subtle p-8">
+        <EmptyState
+          icon="FileText"
+          title="暂无内容"
+          description="讲师尚未编写本课时内容。"
+          size="sm"
+        />
+      </div>
+    );
+  }
+
+  return (
+    <article className="rounded-xl border border-border bg-bg-subtle p-6 sm:p-10">
+      <div className="mx-auto max-w-2xl whitespace-pre-wrap wrap-break-word text-base leading-relaxed text-text">
+        {lesson.content}
+      </div>
+    </article>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Lesson header (title + meta) and action row (mark complete / quiz / nav).
+// ---------------------------------------------------------------------------
+
+function LessonHeader({ lesson }) {
+  return (
+    <header>
+      <p className="mb-1 text-xs font-semibold uppercase tracking-wider text-text-muted">
+        {lesson.type === 'video' ? '视频课时' : '阅读'} ·{' '}
+        {formatDuration(lesson.duration)}
+      </p>
+      <h1 className="text-2xl font-semibold tracking-tight text-text sm:text-3xl">
+        {lesson.title}
+      </h1>
+    </header>
+  );
+}
+
+function LessonActionRow({
+  lesson,
+  isCompleted,
+  isPending,
+  onToggleComplete,
+  onPrev,
+  onNext,
+  prevLesson,
+  nextLesson,
+  courseSlug,
+  onShowShortcuts,
+}) {
+  return (
+    <div className="flex flex-col gap-4 border-t border-border pt-6">
+      <div className="flex flex-wrap items-center gap-3">
+        <Button
+          onClick={onToggleComplete}
+          loading={isPending}
+          variant={isCompleted ? 'secondary' : 'primary'}
+          leftIcon={
+            <Icon name={isCompleted ? 'CheckCircle2' : 'Circle'} size={16} />
+          }
+          className={cn(isCompleted && 'text-success')}
+        >
+          {isCompleted ? '已完成' : '标记为完成'}
+        </Button>
+
+        {lesson.hasQuiz && lesson.quizId && (
+          <Link to={ROUTES.quiz(courseSlug, lesson.quizId)}>
+            <Button variant="outline" leftIcon={<Icon name="ListChecks" size={16} />}>
+              参加测验
+            </Button>
+          </Link>
+        )}
+
+        <div className="ml-auto flex items-center gap-2">
+          <IconButton
+            aria-label="显示键盘快捷键"
+            onClick={onShowShortcuts}
+            variant="ghost"
+            className="h-9 w-9"
+          >
+            <KBD>?</KBD>
+          </IconButton>
+        </div>
+      </div>
+
+      <nav
+        aria-label="课时导航"
+        className="grid gap-3 sm:grid-cols-2"
+      >
+        <NavCard
+          direction="prev"
+          lesson={prevLesson}
+          onClick={onPrev}
+        />
+        <NavCard
+          direction="next"
+          lesson={nextLesson}
+          onClick={onNext}
+        />
+      </nav>
+    </div>
+  );
+}
+
+function NavCard({ direction, lesson, onClick }) {
+  const isPrev = direction === 'prev';
+  const label = isPrev ? '上一课时' : '下一课时';
+
+  if (!lesson) {
+    return (
+      <div
+        aria-disabled="true"
+        className={cn(
+          'rounded-xl border border-dashed border-border p-4 text-sm text-text-subtle',
+          isPrev ? 'text-left' : 'text-right',
+        )}
+      >
+        {isPrev ? '已到课程开头' : '已到课程结尾'}
+      </div>
+    );
+  }
+
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className={cn(
+        'flex flex-col gap-1 rounded-xl border border-border bg-bg-subtle p-4 text-sm transition-colors hover:border-primary hover:bg-bg-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary',
+        isPrev ? 'text-left' : 'text-right',
+      )}
+    >
+      <span
+        className={cn(
+          'inline-flex items-center gap-1 text-[11px] font-semibold uppercase tracking-wider text-text-muted',
+          !isPrev && 'justify-end',
+        )}
+      >
+        {isPrev && <Icon name="ChevronLeft" size={12} />}
+        {label}
+        {!isPrev && <Icon name="ChevronRight" size={12} />}
+      </span>
+      <span className="line-clamp-1 font-medium text-text">{lesson.title}</span>
+      <span className="text-xs text-text-subtle">
+        {formatDuration(lesson.duration)}
+      </span>
+    </button>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Keyboard shortcuts modal.
+// ---------------------------------------------------------------------------
+
+function ShortcutsModal({ open, onClose }) {
+  const items = [
+    { keys: ['Space'], label: '播放 / 暂停视频' },
+    { keys: ['→', '↓'], label: '下一课时' },
+    { keys: ['←', '↑'], label: '上一课时' },
+    { keys: ['C'], label: '切换完成状态' },
+    { keys: ['?'], label: '显示此对话框' },
+    { keys: ['Esc'], label: '关闭对话框' },
+  ];
+
+  return (
+    <Modal
+      open={open}
+      onClose={onClose}
+      title="键盘快捷键"
+      description="无需使用鼠标，保持流畅学习。"
+      size="sm"
+    >
+      <ul className="divide-y divide-border">
+        {items.map((item) => (
+          <li
+            key={item.label}
+            className="flex items-center justify-between gap-4 py-2.5"
+          >
+            <span className="text-sm text-text">{item.label}</span>
+            <span className="flex items-center gap-1">
+              {item.keys.map((key) => (
+                <KBD key={key}>{key}</KBD>
+              ))}
+            </span>
+          </li>
+        ))}
+      </ul>
+    </Modal>
+  );
+}
+
