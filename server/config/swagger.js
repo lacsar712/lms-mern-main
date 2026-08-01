@@ -116,6 +116,7 @@ const swaggerDefinition = {
     { name: 'Quizzes', description: 'Quiz authoring & student submission (graded server-side)' },
     { name: 'Enrollments', description: 'Student enrollment lifecycle' },
     { name: 'Progress', description: 'Lesson completion tracking & certificate eligibility' },
+    { name: 'Lesson Notes', description: 'Private learner-owned plain-text notes bound to a lesson' },
     { name: 'Uploads', description: 'Cloudinary signed uploads for images and video' },
     { name: 'Instructors', description: 'Public instructor profiles & course rosters' },
     { name: 'Admin', description: 'Platform metrics, user management, moderation queue' },
@@ -300,6 +301,43 @@ const swaggerDefinition = {
           lastAccessedLessonId: { type: 'string' },
           certificateIssuedAt: { type: 'string', format: 'date-time' },
           createdAt: { type: 'string', format: 'date-time' },
+        },
+      },
+      LessonNote: {
+        type: 'object',
+        properties: {
+          _id: { type: 'string', example: '6650b18a3a91c3a25c1f4c2a' },
+          userId: { type: 'string', example: '6650b18a3a91c3a25c1f4c2a' },
+          courseId: {
+            oneOf: [
+              { type: 'string', example: '6650b18a3a91c3a25c1f4c2a' },
+              {
+                type: 'object',
+                properties: {
+                  _id: { type: 'string' },
+                  title: { type: 'string', example: 'Modern React Patterns' },
+                  slug: { type: 'string', example: 'modern-react-patterns' },
+                },
+              },
+            ],
+          },
+          lessonId: {
+            oneOf: [
+              { type: 'string', example: '6650b18a3a91c3a25c1f4c2a' },
+              {
+                type: 'object',
+                properties: {
+                  _id: { type: 'string' },
+                  title: { type: 'string', example: 'Introducing Hooks' },
+                },
+              },
+            ],
+          },
+          bodyText: { type: 'string', maxLength: 2000, example: 'Key idea: useEffect runs after render.' },
+          isPinned: { type: 'boolean', example: false },
+          lastEditedAt: { type: 'string', format: 'date-time' },
+          createdAt: { type: 'string', format: 'date-time' },
+          updatedAt: { type: 'string', format: 'date-time' },
         },
       },
       UploadResult: {
