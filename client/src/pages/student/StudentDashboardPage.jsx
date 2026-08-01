@@ -71,6 +71,7 @@ import {
   unenroll as unenrollCourse,
 } from '../../services/enrollment.service.js';
 import { requestCertificate } from '../../services/progress.service.js';
+import { listMyLessonNotes } from '../../services/lessonNote.service.js';
 import { ROUTES } from '../../utils/constants.js';
 import { generateCertificatePdf } from '../../utils/certificate.js';
 import { cn } from '../../utils/cn.js';
@@ -78,7 +79,28 @@ import { cn } from '../../utils/cn.js';
 const ENROLLMENT_FETCH_LIMIT = 50;
 const RECOMMENDED_FETCH_LIMIT = 8;
 const RECOMMENDED_DISPLAY_LIMIT = 4;
+const RECENT_NOTES_DISPLAY_LIMIT = 3;
 const SEARCH_DEBOUNCE_MS = 250;
+
+const noteDateFormatter = new Intl.DateTimeFormat('zh-CN', {
+  year: 'numeric',
+  month: 'short',
+  day: 'numeric',
+});
+
+const formatNoteDate = (value) => {
+  if (!value) return '';
+  const date = value instanceof Date ? value : new Date(value);
+  if (Number.isNaN(date.getTime())) return '';
+  return noteDateFormatter.format(date);
+};
+
+const noteHrefFor = (note) => {
+  const slug = note?.courseId?.slug;
+  const lessonId = note?.lessonId?._id ?? note?.lessonId;
+  if (!slug || !lessonId) return ROUTES.dashboard;
+  return ROUTES.lesson(slug, lessonId);
+};
 
 const dateFormatter = new Intl.DateTimeFormat('zh-CN', {
   year: 'numeric',
@@ -272,6 +294,48 @@ function CompletedCourseCard({ enrollment, onDownload, downloading }) {
         </div>
       </div>
     </article>
+  );
+}
+
+/* -------------------------------------------------------------------------- */
+/*  Recent notes                                                              */
+/* -------------------------------------------------------------------------- */
+
+function RecentNoteCard({ note }) {
+  const course = note.courseId ?? {};
+  const lesson = note.lessonId ?? {};
+  const href = noteHrefFor(note);
+  const preview = (note.bodyText ?? '').replace(/\s+/g, ' ').trim();
+
+  return (
+    <Link
+      to={href}
+      className="group flex flex-col gap-3 rounded-2xl border border-border bg-bg p-4
+        shadow-xs transition-all duration-200 ease-out
+        hover:-translate-y-0.5 hover:border-border-strong hover:shadow-md"
+    >
+      <div className="flex items-center justify-between gap-2">
+        <span className="inline-flex min-w-0 items-center gap-1.5 text-xs font-medium text-primary">
+          {note.isPinned && <Icon name="Pin" size={12} className="shrink-0" />}
+          <span className="truncate">{lesson.title ?? '课时'}</span>
+        </span>
+        <span className="shrink-0 text-xs text-text-subtle">
+          {formatNoteDate(note.lastEditedAt ?? note.updatedAt)}
+        </span>
+      </div>
+      <p className="line-clamp-3 text-sm leading-relaxed text-text">
+        {preview}
+      </p>
+      <span className="mt-auto inline-flex items-center gap-1 text-xs text-text-muted group-hover:text-text">
+        <Icon name="BookOpen" size={12} />
+        <span className="truncate">{course.title ?? '课程'}</span>
+        <Icon
+          name="ArrowRight"
+          size={12}
+          className="ml-auto shrink-0 transition-transform group-hover:translate-x-0.5"
+        />
+      </span>
+    </Link>
   );
 }
 
@@ -606,6 +670,9 @@ export default function StudentDashboardPage() {
   const [recommended, setRecommended] = useState([]);
   const [recommendedStatus, setRecommendedStatus] = useState('loading');
 
+  const [recentNotes, setRecentNotes] = useState([]);
+  const [recentNotesStatus, setRecentNotesStatus] = useState('loading');
+
   const [tableSearch, setTableSearch] = useState('');
   const debouncedSearch = useDebounce(tableSearch, SEARCH_DEBOUNCE_MS);
   const [tableSort, setTableSort] = useState({
@@ -656,10 +723,29 @@ export default function StudentDashboardPage() {
     }
   }, []);
 
+  const fetchRecentNotes = useCallback(async () => {
+    setRecentNotesStatus('loading');
+    try {
+      const payload = await listMyLessonNotes({
+        page: 1,
+        limit: RECENT_NOTES_DISPLAY_LIMIT,
+      });
+      const items = payload?.data?.items ?? payload?.items ?? [];
+      setRecentNotes(items);
+      setRecentNotesStatus('ready');
+    } catch {
+      // Notes are a supplementary dashboard surface — fail closed by
+      // hiding the section rather than breaking the whole dashboard.
+      setRecentNotes([]);
+      setRecentNotesStatus('error');
+    }
+  }, []);
+
   useEffect(() => {
     fetchEnrollments();
     fetchRecommended();
-  }, [fetchEnrollments, fetchRecommended]);
+    fetchRecentNotes();
+  }, [fetchEnrollments, fetchRecommended, fetchRecentNotes]);
 
   /* ----------------------------- derived sets ----------------------------- */
 
@@ -952,6 +1038,39 @@ export default function StudentDashboardPage() {
               ))}
             </div>
           )}
+        </section>
+      )}
+
+      {/* Recent notes ------------------------------------------------------- */}
+      {recentNotesStatus === 'ready' && recentNotes.length > 0 && (
+        <section aria-labelledby="recent-notes-heading" className="space-y-4">
+          <div className="flex items-end justify-between gap-4">
+            <div>
+              <h2
+                id="recent-notes-heading"
+                className="text-xl font-semibold text-text"
+              >
+                最近笔记
+              </h2>
+              <p className="text-sm text-text-muted">
+                回到你记录过的关键想法与待复习点。
+              </p>
+            </div>
+            <Link
+              to={ROUTES.myNotes}
+              className="hidden text-sm font-medium text-primary hover:underline sm:inline-flex"
+            >
+              查看全部 →
+            </Link>
+          </div>
+          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+            {recentNotes.map((note) => (
+              <RecentNoteCard
+                key={note._id ?? note.id}
+                note={note}
+              />
+            ))}
+          </div>
         </section>
       )}
 
